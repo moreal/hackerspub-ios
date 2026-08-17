@@ -57,7 +57,7 @@ struct InteractiveHTMLTextView: UIViewRepresentable {
         Coordinator(parent: self)
     }
 
-    func makeUIView(context: Context) -> UILabel {
+    func makeUIView(context: Context) -> SelfSizingHTMLLabel {
         let label = SelfSizingHTMLLabel()
         label.backgroundColor = .clear
         label.numberOfLines = 0
@@ -80,12 +80,10 @@ struct InteractiveHTMLTextView: UIViewRepresentable {
         return label
     }
 
-    func updateUIView(_ label: UILabel, context: Context) {
+    func updateUIView(_ label: SelfSizingHTMLLabel, context: Context) {
         context.coordinator.update(parent: self)
-        if let selfSizingLabel = label as? SelfSizingHTMLLabel {
-            selfSizingLabel.onHeightChange = { [weak coordinator = context.coordinator] measuredHeight in
-                coordinator?.updateMeasuredHeight(measuredHeight)
-            }
+        label.onHeightChange = { [weak coordinator = context.coordinator] measuredHeight in
+            coordinator?.updateMeasuredHeight(measuredHeight)
         }
 
         let cacheKey = HTMLTextRenderer.renderConfigurationKey(
@@ -110,18 +108,11 @@ struct InteractiveHTMLTextView: UIViewRepresentable {
 
     func sizeThatFits(
         _ proposal: ProposedViewSize,
-        uiView: UILabel,
+        uiView: SelfSizingHTMLLabel,
         context _: Context
     ) -> CGSize? {
         let targetWidth = max(proposal.width ?? uiView.bounds.width, 1)
-        let measuredHeight: CGFloat
-        if let selfSizingLabel = uiView as? SelfSizingHTMLLabel {
-            measuredHeight = selfSizingLabel.measuredHeight(for: targetWidth)
-        } else {
-            measuredHeight = uiView.sizeThatFits(
-                CGSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
-            ).height
-        }
+        let measuredHeight = uiView.measuredHeight(for: targetWidth)
         return CGSize(width: targetWidth, height: measuredHeight)
     }
 
@@ -177,22 +168,25 @@ struct InteractiveHTMLTextView: UIViewRepresentable {
                     )
                     guard !Task.isCancelled else { return }
                     await MainActor.run {
-                        self.label?.attributedText = attributed
-                        self.label?.invalidateIntrinsicContentSize()
-                        self.label?.setNeedsLayout()
+                        self.label?.applyRenderedAttributedText(
+                            attributed,
+                            contentKey: "\(cacheKey)|rendered"
+                        )
                         self.label?.layoutIfNeeded()
                         self.label?.reportHeightIfNeeded()
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
                     await MainActor.run {
-                        self.label?.attributedText = HTMLTextRenderer.visibleTextFallback(
+                        let fallback = HTMLTextRenderer.visibleTextFallback(
                             html: html,
                             uiFont: uiFont,
                             uiColor: uiColor
                         )
-                        self.label?.invalidateIntrinsicContentSize()
-                        self.label?.setNeedsLayout()
+                        self.label?.applyRenderedAttributedText(
+                            fallback,
+                            contentKey: "\(cacheKey)|fallback"
+                        )
                         self.label?.layoutIfNeeded()
                         self.label?.reportHeightIfNeeded()
                     }
@@ -651,48 +645,181 @@ struct InteractiveHTMLTextView: UIViewRepresentable {
     }
 }
 
+@MainActor
+final class HTMLTextMeasurementCache {
+    static let shared = HTMLTextMeasurementCache()
+
+    private let cache = NSCache<NSString, NSNumber>()
+
+    private init() {
+        cache.countLimit = 2_000
+    }
+
+    func height(
+        for contentKey: String,
+        width: CGFloat,
+        numberOfLines: Int,
+        lineBreakMode: NSLineBreakMode
+    ) -> CGFloat? {
+        cache.object(
+            forKey: key(
+                contentKey: contentKey,
+                width: width,
+                numberOfLines: numberOfLines,
+                lineBreakMode: lineBreakMode
+            )
+        ).map { CGFloat(truncating: $0) }
+    }
+
+    func setHeight(
+        _ height: CGFloat,
+        for contentKey: String,
+        width: CGFloat,
+        numberOfLines: Int,
+        lineBreakMode: NSLineBreakMode
+    ) {
+        cache.setObject(
+            NSNumber(value: Double(height)),
+            forKey: key(
+                contentKey: contentKey,
+                width: width,
+                numberOfLines: numberOfLines,
+                lineBreakMode: lineBreakMode
+            )
+        )
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+
+    private func key(
+        contentKey: String,
+        width: CGFloat,
+        numberOfLines: Int,
+        lineBreakMode: NSLineBreakMode
+    ) -> NSString {
+        // The renderer key includes HTML, font settings, dynamic type, and color.
+        // Keep width exact so a wrapping boundary can never reuse a nearby width.
+        let exactWidth = Double(width).bitPattern
+        return "\(contentKey)|\(exactWidth)|\(numberOfLines)|\(lineBreakMode.rawValue)" as NSString
+    }
+}
+
 final class SelfSizingHTMLLabel: UILabel {
+    private struct LocalMeasurement {
+        let width: CGFloat
+        let numberOfLines: Int
+        let lineBreakMode: NSLineBreakMode
+        let height: CGFloat
+    }
+
     private var lastKnownWidth: CGFloat = 0
     private var lastReportedHeight: CGFloat = 0
+    private var renderedContentKey: String?
+    private var localMeasurement: LocalMeasurement?
+    private var isApplyingRenderedText = false
+    #if DEBUG
+    private(set) var uncachedMeasurementCount = 0
+    #endif
     var onHeightChange: ((CGFloat) -> Void)?
 
     override var attributedText: NSAttributedString? {
         didSet {
-            invalidateIntrinsicContentSize()
-            setNeedsLayout()
+            if !isApplyingRenderedText {
+                renderedContentKey = nil
+            }
+            invalidateMeasurement()
         }
     }
 
     override var text: String? {
         didSet {
-            invalidateIntrinsicContentSize()
-            setNeedsLayout()
+            guard !isApplyingRenderedText else { return }
+            renderedContentKey = nil
+            invalidateMeasurement()
         }
     }
 
     override var font: UIFont! {
         didSet {
-            invalidateIntrinsicContentSize()
-            setNeedsLayout()
+            guard oldValue != font else { return }
+            guard !isApplyingRenderedText else {
+                invalidateMeasurement()
+                return
+            }
+            renderedContentKey = nil
+            invalidateMeasurement()
         }
+    }
+
+    override var numberOfLines: Int {
+        didSet {
+            guard oldValue != numberOfLines else { return }
+            invalidateMeasurement()
+        }
+    }
+
+    override var lineBreakMode: NSLineBreakMode {
+        didSet {
+            guard oldValue != lineBreakMode else { return }
+            invalidateMeasurement()
+        }
+    }
+
+    func applyRenderedAttributedText(_ attributedText: NSAttributedString, contentKey: String) {
+        isApplyingRenderedText = true
+        renderedContentKey = contentKey
+        self.attributedText = attributedText
+        isApplyingRenderedText = false
     }
 
     func measuredHeight(for width: CGFloat) -> CGFloat {
         guard width > 0 else { return 0 }
-        preferredMaxLayoutWidth = width
+        if preferredMaxLayoutWidth != width {
+            preferredMaxLayoutWidth = width
+        }
 
-        let fittingHeight = sizeThatFits(
+        if let localMeasurement,
+           localMeasurement.width == width,
+           localMeasurement.numberOfLines == numberOfLines,
+           localMeasurement.lineBreakMode == lineBreakMode
+        {
+            return localMeasurement.height
+        }
+
+        if let renderedContentKey,
+           let cachedHeight = HTMLTextMeasurementCache.shared.height(
+               for: renderedContentKey,
+               width: width,
+               numberOfLines: numberOfLines,
+               lineBreakMode: lineBreakMode
+           )
+        {
+            cacheLocally(cachedHeight, for: width)
+            return cachedHeight
+        }
+
+        #if DEBUG
+        uncachedMeasurementCount += 1
+        #endif
+        let fittingHeight = super.sizeThatFits(
             CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
         ).height
+        let measuredHeight = ceil(fittingHeight) + 4
+        cacheLocally(measuredHeight, for: width)
 
-        let textKitHeight = measuredTextKitHeight(for: width)
-        let boundingHeight = attributedText?.boundingRect(
-            with: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            context: nil
-        ).height ?? 0
+        if let renderedContentKey {
+            HTMLTextMeasurementCache.shared.setHeight(
+                measuredHeight,
+                for: renderedContentKey,
+                width: width,
+                numberOfLines: numberOfLines,
+                lineBreakMode: lineBreakMode
+            )
+        }
 
-        return ceil(max(fittingHeight, textKitHeight, boundingHeight)) + 4
+        return measuredHeight
     }
 
     override func layoutSubviews() {
@@ -705,7 +832,14 @@ final class SelfSizingHTMLLabel: UILabel {
     }
 
     override var intrinsicContentSize: CGSize {
-        let targetWidth = bounds.width > 0 ? bounds.width : UIScreen.main.bounds.width
+        let targetWidth: CGFloat
+        if bounds.width > 0 {
+            targetWidth = bounds.width
+        } else if preferredMaxLayoutWidth > 0 {
+            targetWidth = preferredMaxLayoutWidth
+        } else {
+            targetWidth = UIScreen.main.bounds.width
+        }
         return CGSize(width: UIView.noIntrinsicMetric, height: measuredHeight(for: targetWidth))
     }
 
@@ -718,18 +852,20 @@ final class SelfSizingHTMLLabel: UILabel {
         onHeightChange?(fittedHeight)
     }
 
-    private func measuredTextKitHeight(for width: CGFloat) -> CGFloat {
-        guard let attributedText, attributedText.length > 0 else { return 0 }
+    private func cacheLocally(_ height: CGFloat, for width: CGFloat) {
+        localMeasurement = LocalMeasurement(
+            width: width,
+            numberOfLines: numberOfLines,
+            lineBreakMode: lineBreakMode,
+            height: height
+        )
+    }
 
-        let textStorage = NSTextStorage(attributedString: attributedText)
-        let layoutManager = NSLayoutManager()
-        let textContainer = NSTextContainer(size: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude))
-        textContainer.lineFragmentPadding = 0
-        textContainer.maximumNumberOfLines = numberOfLines
-        textContainer.lineBreakMode = lineBreakMode
-        layoutManager.addTextContainer(textContainer)
-        textStorage.addLayoutManager(layoutManager)
-        layoutManager.ensureLayout(for: textContainer)
-        return layoutManager.usedRect(for: textContainer).height
+    private func invalidateMeasurement() {
+        localMeasurement = nil
+        lastKnownWidth = 0
+        lastReportedHeight = 0
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
     }
 }
