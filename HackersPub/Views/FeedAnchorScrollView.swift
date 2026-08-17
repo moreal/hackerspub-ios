@@ -131,6 +131,8 @@ struct FeedAnchorScrollView<ID: Hashable & Sendable, Content: View>: View {
     @State var watchdogTask: Task<Void, Never>?
     @State var measurementBuffer: FeedScrollMeasurementBuffer<ID>
     @State var measurementRefreshToken = 0
+    @State var scrollPhase = ScrollPhase.idle
+    @State var requiresSemanticBoundaryPublication = false
     @State var measurementFrameScheduler: any FeedScrollCommandFrameScheduling
     @State var commandFrameScheduler: any FeedScrollCommandFrameScheduling
     @State var pendingCommand: FeedScrollCommandExecutionToken<ID>?
@@ -203,6 +205,9 @@ struct FeedAnchorScrollView<ID: Hashable & Sendable, Content: View>: View {
                 .scrollTargetLayout()
         }
         .scrollPosition($scrollPosition)
+        .onScrollPhaseChange { _, newPhase in
+            handleScrollPhaseChange(newPhase)
+        }
         .onGeometryChange(for: FeedAnchorViewportGeometry.self) { proxy in
             FeedAnchorViewportGeometry(
                 frame: proxy.frame(in: .global),
@@ -269,7 +274,13 @@ extension FeedAnchorScrollView {
         ) else {
             return
         }
-        scheduleMeasurementReconciliation()
+        if scrollPhase.isScrolling {
+            let metricsReportTop = metrics.contentOffsetY <= -metrics.topInset + 0.5
+            if metricsReportTop != viewport.isAtTop {
+                requiresSemanticBoundaryPublication = true
+            }
+        }
+        requestMeasurementReconciliation()
     }
 
     func receiveViewportFrame(_ frame: CGRect, measurementEpoch: Int) {
@@ -279,7 +290,7 @@ extension FeedAnchorScrollView {
         ) else {
             return
         }
-        scheduleMeasurementReconciliation()
+        requestMeasurementReconciliation()
     }
 
     func receiveRowFrame(
@@ -290,7 +301,7 @@ extension FeedAnchorScrollView {
         guard measurementBuffer.acceptRowFrame(rawID, owner: owner, measurement: measurement) else {
             return
         }
-        scheduleMeasurementReconciliation()
+        requestMeasurementReconciliation()
     }
 
     func removeRowFrame(
@@ -309,7 +320,23 @@ extension FeedAnchorScrollView {
         ) else {
             return
         }
-        scheduleMeasurementReconciliation()
+        requestMeasurementReconciliation()
+    }
+
+    func handleScrollPhaseChange(_ newPhase: ScrollPhase) {
+        scrollPhase = newPhase
+        if newPhase.isScrolling {
+            if pendingRestoration == nil,
+               initialAnchor == nil,
+               !requiresSemanticBoundaryPublication {
+                cancelMeasurementReconciliation()
+            }
+            return
+        }
+
+        // The idle transition commits one exact snapshot from the latest raw
+        // frames buffered throughout tracking and deceleration.
+        requestMeasurementReconciliation(force: true)
     }
 
     func handleRestorationChange() {
@@ -327,7 +354,12 @@ extension FeedAnchorScrollView {
         }
         guard pendingRestoration?.sequence != restoration.sequence else { return }
 
-        pendingRestoration = restoration
+        let refinedRestoration = FeedScrollRestorationRefinement.refine(
+            restoration,
+            rowFrames: measurementBuffer.rowFrames,
+            viewportFrame: measurementBuffer.viewportFrame
+        )
+        pendingRestoration = refinedRestoration
         pendingMaterializationSequence = restoration.sequence
         attemptTracker.reset()
         measurementBuffer.prepareForLayoutRevision(restoration.sequence)
@@ -341,6 +373,9 @@ extension FeedAnchorScrollView {
     }
 
     func handleDisappear() {
+        if updateViewportSnapshot() {
+            requiresSemanticBoundaryPublication = false
+        }
         pendingMaterializationSequence = pendingRestoration?.sequence
         measurementBuffer.clearForDisappearance(layoutRevision: layoutRevision)
         attemptTracker.reset()
@@ -365,36 +400,26 @@ extension FeedAnchorScrollView {
         scheduleMeasurementReconciliation()
     }
 
-    func updateViewportSnapshot() {
+    @discardableResult
+    func updateViewportSnapshot() -> Bool {
         let measurement = measurementBuffer
         guard measurement.hasCurrentLayoutRowIngress,
               measurement.rowFrameRevision == layoutRevision,
               !measurement.viewportFrame.isEmpty
         else {
-            return
+            return false
         }
 
-        let visibleAnchors = measurement.rowFrames.compactMap { id, frame -> FeedViewportAnchor<ID>? in
-            guard frame.maxY > measurement.viewportFrame.minY + 0.5,
-                  frame.minY < measurement.viewportFrame.maxY - 0.5
-            else {
-                return nil
-            }
-            return FeedViewportAnchor(id: id, offset: frame.minY - measurement.viewportFrame.minY)
+        guard let snapshot = FeedScrollViewportSnapshotBuilder.build(
+            rowFrames: measurement.rowFrames,
+            viewportFrame: measurement.viewportFrame,
+            metrics: measurement.scrollMetrics
+        ) else {
+            return false
         }
-        .sorted { $0.offset < $1.offset }
-        let metricsReportTop = measurement.scrollMetrics.map { metrics in
-            metrics.contentOffsetY <= -metrics.topInset + 0.5
-        } ?? true
-        let measuredRowsReportTop = !measurement.rowFrames.values.contains { frame in
-            frame.minY < measurement.viewportFrame.minY - 0.5
-        }
-        let snapshot = FeedViewportSnapshot(
-            visibleAnchors: visibleAnchors,
-            isAtTop: metricsReportTop && measuredRowsReportTop
-        )
         if viewport != snapshot {
             viewport = snapshot
         }
+        return true
     }
 }
