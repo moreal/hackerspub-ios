@@ -173,10 +173,12 @@ struct FeedScrollCommandToken: Equatable {
 enum FeedScrollRestorationRefinement {
     static func refine<ID: Hashable>(
         _ requested: FeedScrollAnchorPolicy<ID>.Restoration,
+        whenViewportPublicationWasDeferred: Bool,
         rowFrames: [ID: CGRect],
         viewportFrame: CGRect
     ) -> FeedScrollAnchorPolicy<ID>.Restoration {
-        guard let currentAnchor = FeedScrollViewportSnapshotBuilder.visibleAnchors(
+        guard whenViewportPublicationWasDeferred,
+              let currentAnchor = FeedScrollViewportSnapshotBuilder.visibleAnchors(
             rowFrames: rowFrames,
             viewportFrame: viewportFrame
         ).first

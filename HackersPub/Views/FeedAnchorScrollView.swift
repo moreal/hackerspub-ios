@@ -275,8 +275,10 @@ extension FeedAnchorScrollView {
             return
         }
         if scrollPhase.isScrolling {
+            measurementBuffer.hasDeferredViewportPublication = true
             let metricsReportTop = metrics.contentOffsetY <= -metrics.topInset + 0.5
-            if metricsReportTop != viewport.isAtTop {
+            if metricsReportTop != viewport.isAtTop,
+               !requiresSemanticBoundaryPublication {
                 requiresSemanticBoundaryPublication = true
             }
         }
@@ -290,6 +292,9 @@ extension FeedAnchorScrollView {
         ) else {
             return
         }
+        if scrollPhase.isScrolling {
+            measurementBuffer.hasDeferredViewportPublication = true
+        }
         requestMeasurementReconciliation()
     }
 
@@ -300,6 +305,9 @@ extension FeedAnchorScrollView {
     ) {
         guard measurementBuffer.acceptRowFrame(rawID, owner: owner, measurement: measurement) else {
             return
+        }
+        if scrollPhase.isScrolling {
+            measurementBuffer.hasDeferredViewportPublication = true
         }
         requestMeasurementReconciliation()
     }
@@ -319,6 +327,9 @@ extension FeedAnchorScrollView {
             appearanceGeneration: appearanceGeneration
         ) else {
             return
+        }
+        if scrollPhase.isScrolling {
+            measurementBuffer.hasDeferredViewportPublication = true
         }
         requestMeasurementReconciliation()
     }
@@ -356,9 +367,11 @@ extension FeedAnchorScrollView {
 
         let refinedRestoration = FeedScrollRestorationRefinement.refine(
             restoration,
+            whenViewportPublicationWasDeferred: measurementBuffer.hasDeferredViewportPublication,
             rowFrames: measurementBuffer.rowFrames,
             viewportFrame: measurementBuffer.viewportFrame
         )
+        measurementBuffer.hasDeferredViewportPublication = false
         pendingRestoration = refinedRestoration
         pendingMaterializationSequence = restoration.sequence
         attemptTracker.reset()
@@ -374,6 +387,7 @@ extension FeedAnchorScrollView {
 
     func handleDisappear() {
         if updateViewportSnapshot() {
+            measurementBuffer.hasDeferredViewportPublication = false
             requiresSemanticBoundaryPublication = false
         }
         pendingMaterializationSequence = pendingRestoration?.sequence

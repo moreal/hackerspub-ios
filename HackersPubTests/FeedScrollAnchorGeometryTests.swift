@@ -36,6 +36,7 @@ struct FeedScrollAnchorGeometryTests {
         let viewportFrame = CGRect(x: 0, y: 400, width: 320, height: 180)
         let refined = FeedScrollRestorationRefinement.refine(
             requested,
+            whenViewportPublicationWasDeferred: true,
             rowFrames: [
                 "post-2": CGRect(x: 0, y: 377, width: 320, height: 113),
                 "post-3": CGRect(x: 0, y: 490, width: 320, height: 64),
@@ -46,6 +47,26 @@ struct FeedScrollAnchorGeometryTests {
         #expect(refined.id == "post-2")
         #expect(abs(refined.offset + 23) < 0.001)
         #expect(refined.sequence == requested.sequence)
+    }
+
+    @Test("an exact idle restoration is never rewritten from incidental buffered geometry")
+    func idleRestorationPreservesRequestedAnchor() {
+        let requested = FeedScrollAnchorPolicy<String>.Restoration(
+            id: "post-2",
+            offset: -23,
+            sequence: 8
+        )
+        let refined = FeedScrollRestorationRefinement.refine(
+            requested,
+            whenViewportPublicationWasDeferred: false,
+            rowFrames: [
+                "post-1": CGRect(x: 0, y: 400, width: 320, height: 72),
+                "post-2": CGRect(x: 0, y: 472, width: 320, height: 113),
+            ],
+            viewportFrame: CGRect(x: 0, y: 400, width: 320, height: 180)
+        )
+
+        #expect(refined == requested)
     }
 
     @Test("restoration refinement preserves its request until buffered geometry is ready")
@@ -59,6 +80,7 @@ struct FeedScrollAnchorGeometryTests {
         #expect(
             FeedScrollRestorationRefinement.refine(
                 requested,
+                whenViewportPublicationWasDeferred: true,
                 rowFrames: [:],
                 viewportFrame: .zero
             ) == requested

@@ -89,6 +89,7 @@ final class FeedScrollMeasurementBuffer<ID: Hashable> {
     var metricFence = FeedScrollMetricFence()
     var pendingToken: FeedScrollMeasurementToken?
     var requiresWatchdogCancellation = false
+    var hasDeferredViewportPublication = false
     private var acceptsIngress = true
     private var requiresFreshMeasurements = false
     private var receivedViewportSinceReset = false
@@ -157,6 +158,7 @@ final class FeedScrollMeasurementBuffer<ID: Hashable> {
         metricFence.invalidate()
         pendingToken = nil
         requiresWatchdogCancellation = false
+        hasDeferredViewportPublication = false
         requiresFreshMeasurements = true
         receivedViewportSinceReset = false
         receivedMetricsSinceReset = false

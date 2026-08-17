@@ -291,6 +291,7 @@ extension FeedAnchorScrollView {
             requiresSemanticBoundaryPublication: requiresSemanticBoundaryPublication
         ) {
             if updateViewportSnapshot() {
+                measurementBuffer.hasDeferredViewportPublication = false
                 requiresSemanticBoundaryPublication = false
             }
         }
