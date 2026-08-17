@@ -79,6 +79,64 @@ struct DateFormatHelperTests {
         )
     }
 
+    @Test func languageCodeResolutionSupportsBCP47LocaleIdentifiers() {
+        let calendar = gregorianCalendar(in: .gmt)
+        let now = date(.init(2025, 1, 1, 12, 0), calendar: calendar)
+
+        #expect(
+            DateFormatHelper.relativeTime(
+                from: "2025-01-01T11:59:00Z",
+                now: now,
+                calendar: calendar,
+                locale: Locale(identifier: "ko-KR")
+            ) == "1분 전"
+        )
+    }
+
+    @Test func cachedFormattersAreSafeAcrossConcurrentLocalesAndTimestampStyles() async {
+        let calendar = gregorianCalendar(in: .gmt)
+        let now = date(.init(2025, 1, 1, 12, 0), calendar: calendar)
+        let jobs = (0..<200).map { index in
+            let isKorean = index.isMultiple(of: 2)
+            let isFractional = index.isMultiple(of: 3)
+            return (
+                locale: Locale(identifier: isKorean ? "ko_KR" : "en_US"),
+                timestamp: isFractional
+                    ? "2025-01-01T11:58:30.500Z"
+                    : "2025-01-01T11:58:30Z",
+                expected: isKorean ? "1분 전" : "1 minute ago"
+            )
+        }
+
+        let results = await withTaskGroup(of: Bool.self, returning: [Bool].self) { group in
+            for job in jobs {
+                group.addTask {
+                    let relative = DateFormatHelper.relativeTime(
+                        from: job.timestamp,
+                        now: now,
+                        calendar: calendar,
+                        locale: job.locale
+                    )
+                    let full = DateFormatHelper.fullDateTime(
+                        from: job.timestamp,
+                        calendar: calendar,
+                        locale: job.locale
+                    )
+                    return relative == job.expected && !full.isEmpty
+                }
+            }
+
+            var values: [Bool] = []
+            for await result in group {
+                values.append(result)
+            }
+            return values
+        }
+
+        #expect(results.count == jobs.count)
+        #expect(results.allSatisfy { $0 })
+    }
+
     @Test func futureAndExactMinuteHourBoundariesDoNotProduceNegativePastTense() {
         let calendar = gregorianCalendar(in: .gmt)
         let now = date(.init(2025, 1, 1, 12, 0), calendar: calendar)
