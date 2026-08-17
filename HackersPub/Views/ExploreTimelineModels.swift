@@ -10,6 +10,8 @@ protocol ExploreTimelineEdge {
     var postContentListIdentity: PostListItemIdentity { get }
 }
 
+// Retained for post-identity routing compatibility. Production Explore stores
+// `ExploreTimelineRow`, so these Apollo values do not enter SwiftUI row diffing.
 extension LocalExploreTimelineEdge: ExploreTimelineEdge {
     var postContentListIdentity: PostListItemIdentity {
         PostListItemIdentity(
@@ -27,6 +29,51 @@ extension GlobalExploreTimelineEdge: ExploreTimelineEdge {
             postID: node.id,
             displayedPostID: node.sharedPost?.id
         )
+    }
+}
+
+struct ExploreTimelineRow: ExploreTimelineEdge, Equatable {
+    let cursor: String
+    let added: String
+    let lastSharer: ExploreActorPresentation?
+    let post: ExplorePostPresentation
+
+    var timelineListID: String {
+        post.id
+    }
+
+    var postContentListIdentity: PostListItemIdentity {
+        PostListItemIdentity(
+            rowID: timelineListID,
+            postID: post.id,
+            displayedPostID: post.sharedPost?.id
+        )
+    }
+
+    init(
+        cursor: String,
+        added: String,
+        lastSharer: ExploreActorPresentation?,
+        post: ExplorePostPresentation
+    ) {
+        self.cursor = cursor
+        self.added = added
+        self.lastSharer = lastSharer
+        self.post = post
+    }
+
+    init(edge: HackersPub.LocalTimelineQuery.Data.PublicTimeline.Edge) {
+        cursor = edge.cursor
+        added = edge.added
+        lastSharer = edge.lastSharer.map(ExploreActorPresentation.init(projecting:))
+        post = ExplorePostPresentation(projecting: edge.node)
+    }
+
+    init(edge: HackersPub.PublicTimelineQuery.Data.PublicTimeline.Edge) {
+        cursor = edge.cursor
+        added = edge.added
+        lastSharer = edge.lastSharer.map(ExploreActorPresentation.init(projecting:))
+        post = ExplorePostPresentation(projecting: edge.node)
     }
 }
 
@@ -56,7 +103,7 @@ struct ExploreTimelineDataSource<Edge: ExploreTimelineEdge> {
     let fetchNewer: PageFetcher
 }
 
-extension ExploreTimelineDataSource where Edge == LocalExploreTimelineEdge {
+extension ExploreTimelineDataSource where Edge == ExploreTimelineRow {
     static var local: Self {
         Self(
             fetchInitial: {
@@ -88,9 +135,7 @@ extension ExploreTimelineDataSource where Edge == LocalExploreTimelineEdge {
             }
         )
     }
-}
 
-extension ExploreTimelineDataSource where Edge == GlobalExploreTimelineEdge {
     static var global: Self {
         Self(
             fetchInitial: {
@@ -157,9 +202,9 @@ func collectTimelineResult<Query: GraphQLQuery, Edge: ExploreTimelineEdge>(
 
 private func localTimelinePage(
     _ connection: HackersPub.LocalTimelineQuery.Data.PublicTimeline
-) -> ExploreTimelinePage<LocalExploreTimelineEdge> {
+) -> ExploreTimelinePage<ExploreTimelineRow> {
     ExploreTimelinePage(
-        edges: connection.edges,
+        edges: connection.edges.map(ExploreTimelineRow.init(edge:)),
         pageInfo: ExploreTimelinePageInfo(
             hasPreviousPage: connection.pageInfo.hasPreviousPage,
             hasNextPage: connection.pageInfo.hasNextPage,
@@ -171,9 +216,9 @@ private func localTimelinePage(
 
 private func globalTimelinePage(
     _ connection: HackersPub.PublicTimelineQuery.Data.PublicTimeline
-) -> ExploreTimelinePage<GlobalExploreTimelineEdge> {
+) -> ExploreTimelinePage<ExploreTimelineRow> {
     ExploreTimelinePage(
-        edges: connection.edges,
+        edges: connection.edges.map(ExploreTimelineRow.init(edge:)),
         pageInfo: ExploreTimelinePageInfo(
             hasPreviousPage: connection.pageInfo.hasPreviousPage,
             hasNextPage: connection.pageInfo.hasNextPage,

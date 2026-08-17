@@ -17,8 +17,8 @@ enum ExploreScope: CaseIterable, Hashable {
 struct ExploreView: View {
     @Binding var showingComposeView: Bool
     @State private var selectedScope: ExploreScope = .local
-    @State private var localTimelineStore = ExploreTimelineScopeStore<LocalExploreTimelineEdge>()
-    @State private var globalTimelineStore = ExploreTimelineScopeStore<GlobalExploreTimelineEdge>()
+    @State private var localTimelineStore = ExploreTimelineScopeStore<ExploreTimelineRow>()
+    @State private var globalTimelineStore = ExploreTimelineScopeStore<ExploreTimelineRow>()
     @State private var showingSettings = false
     @State private var showingArticleEditor = false
     @State private var showingArticleDrafts = false
@@ -36,7 +36,7 @@ struct ExploreView: View {
                 case .local:
                     ExploreTimelineContent(store: localTimelineStore, dataSource: .local) { edge in
                         PostView(
-                            post: edge.node,
+                            post: edge.post,
                             timelineSharer: edge.lastSharer,
                             timelineAdded: edge.added,
                             enableSneakPeek: true,
@@ -46,7 +46,7 @@ struct ExploreView: View {
                 case .global:
                     ExploreTimelineContent(store: globalTimelineStore, dataSource: .global) { edge in
                         PostView(
-                            post: edge.node,
+                            post: edge.post,
                             timelineSharer: edge.lastSharer,
                             timelineAdded: edge.added,
                             enableSneakPeek: true,
