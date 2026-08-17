@@ -22,6 +22,78 @@ struct FeedViewportSnapshot<ID: Hashable>: Equatable {
     }
 }
 
+enum FeedScrollViewportSnapshotBuilder {
+    static func visibleAnchors<ID: Hashable>(
+        rowFrames: [ID: CGRect],
+        viewportFrame: CGRect
+    ) -> [FeedViewportAnchor<ID>] {
+        rowFrames.compactMap { id, frame -> FeedViewportAnchor<ID>? in
+            guard frame.maxY > viewportFrame.minY + 0.5,
+                  frame.minY < viewportFrame.maxY - 0.5
+            else {
+                return nil
+            }
+            return FeedViewportAnchor(id: id, offset: frame.minY - viewportFrame.minY)
+        }
+        .sorted { $0.offset < $1.offset }
+    }
+
+    static func build<ID: Hashable>(
+        rowFrames: [ID: CGRect],
+        viewportFrame: CGRect,
+        metrics: FeedScrollMetrics?
+    ) -> FeedViewportSnapshot<ID>? {
+        guard !viewportFrame.isEmpty else { return nil }
+
+        let metricsReportTop = metrics.map { metrics in
+            metrics.contentOffsetY <= -metrics.topInset + 0.5
+        } ?? true
+        let measuredRowsReportTop = !rowFrames.values.contains { frame in
+            frame.minY < viewportFrame.minY - 0.5
+        }
+        return FeedViewportSnapshot(
+            visibleAnchors: visibleAnchors(
+                rowFrames: rowFrames,
+                viewportFrame: viewportFrame
+            ),
+            isAtTop: metricsReportTop && measuredRowsReportTop
+        )
+    }
+}
+
+/// Keeps high-frequency scrolling measurements internal until a semantic
+/// viewport snapshot is required. Restoration and initial-anchor work remain
+/// immediate because they issue correctness-critical scroll commands.
+enum FeedScrollViewportPublicationPolicy {
+    static func shouldReconcileMeasurements(
+        isScrolling: Bool,
+        hasPendingRestoration: Bool,
+        hasInitialAnchor: Bool,
+        requiresSemanticBoundaryPublication: Bool,
+        isForced: Bool = false
+    ) -> Bool {
+        isForced
+            || !isScrolling
+            || hasPendingRestoration
+            || hasInitialAnchor
+            || requiresSemanticBoundaryPublication
+    }
+
+    static func shouldPublishExternalViewport(
+        isScrolling: Bool,
+        hasPendingRestoration: Bool,
+        hasInitialAnchor: Bool,
+        requiresSemanticBoundaryPublication: Bool,
+        isForced: Bool = false
+    ) -> Bool {
+        isForced
+            || !isScrolling
+            || hasPendingRestoration
+            || hasInitialAnchor
+            || requiresSemanticBoundaryPublication
+    }
+}
+
 enum FeedScrollOffsetAdjustment {
     static func targetScrollPositionY(
         metrics: FeedScrollMetrics,
@@ -96,6 +168,30 @@ struct FeedScrollCommandToken: Equatable {
     let sequence: Int
     let attempt: Int
     let awaitingMetricGeneration: Int
+}
+
+enum FeedScrollRestorationRefinement {
+    static func refine<ID: Hashable>(
+        _ requested: FeedScrollAnchorPolicy<ID>.Restoration,
+        whenViewportPublicationWasDeferred: Bool,
+        rowFrames: [ID: CGRect],
+        viewportFrame: CGRect
+    ) -> FeedScrollAnchorPolicy<ID>.Restoration {
+        guard whenViewportPublicationWasDeferred,
+              let currentAnchor = FeedScrollViewportSnapshotBuilder.visibleAnchors(
+            rowFrames: rowFrames,
+            viewportFrame: viewportFrame
+        ).first
+        else {
+            return requested
+        }
+
+        return FeedScrollAnchorPolicy<ID>.Restoration(
+            id: currentAnchor.id,
+            offset: currentAnchor.offset,
+            sequence: requested.sequence
+        )
+    }
 }
 
 enum FeedScrollWatchdog {

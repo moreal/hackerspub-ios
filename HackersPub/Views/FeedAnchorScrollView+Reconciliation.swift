@@ -243,10 +243,28 @@ extension FeedAnchorScrollView {
         let token = FeedScrollMeasurementToken(context: currentFreshnessContext())
         guard measurement.pendingToken != token else { return }
 
+        let alreadyScheduled = measurement.pendingToken != nil
         measurement.pendingToken = token
+        guard !alreadyScheduled else { return }
+
         measurementFrameScheduler.schedule { _ in
-            reconcileMeasurement(token)
+            guard let latestToken = measurementBuffer.pendingToken else { return }
+            reconcileMeasurement(latestToken)
         }
+    }
+
+    func requestMeasurementReconciliation(force: Bool = false) {
+        guard FeedScrollViewportPublicationPolicy.shouldReconcileMeasurements(
+            isScrolling: scrollPhase.isScrolling,
+            hasPendingRestoration: pendingRestoration != nil,
+            hasInitialAnchor: initialAnchor != nil,
+            requiresSemanticBoundaryPublication: requiresSemanticBoundaryPublication,
+            isForced: force
+        ) else {
+            return
+        }
+
+        scheduleMeasurementReconciliation()
     }
 
     func reconcileMeasurement(_ token: FeedScrollMeasurementToken) {
@@ -266,7 +284,17 @@ extension FeedAnchorScrollView {
         if measurement.consumeWatchdogCancellation() {
             cancelWatchdog()
         }
-        updateViewportSnapshot()
+        if FeedScrollViewportPublicationPolicy.shouldPublishExternalViewport(
+            isScrolling: scrollPhase.isScrolling,
+            hasPendingRestoration: pendingRestoration != nil,
+            hasInitialAnchor: initialAnchor != nil,
+            requiresSemanticBoundaryPublication: requiresSemanticBoundaryPublication
+        ) {
+            if updateViewportSnapshot() {
+                measurementBuffer.hasDeferredViewportPublication = false
+                requiresSemanticBoundaryPublication = false
+            }
+        }
         applyPendingAdjustmentIfReady()
         reportDiagnostics()
     }

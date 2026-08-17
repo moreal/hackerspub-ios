@@ -3,6 +3,91 @@ import CoreFoundation
 import Testing
 
 struct FeedScrollAnchorSchedulingTests {
+    @Test("active scrolling defers reconciliation and external viewport publication until idle")
+    func activeScrollingDefersExternalViewportPublication() {
+        #expect(
+            !FeedScrollViewportPublicationPolicy.shouldReconcileMeasurements(
+                isScrolling: true,
+                hasPendingRestoration: false,
+                hasInitialAnchor: false,
+                requiresSemanticBoundaryPublication: false
+            )
+        )
+        #expect(
+            !FeedScrollViewportPublicationPolicy.shouldPublishExternalViewport(
+                isScrolling: true,
+                hasPendingRestoration: false,
+                hasInitialAnchor: false,
+                requiresSemanticBoundaryPublication: false
+            )
+        )
+        #expect(
+            FeedScrollViewportPublicationPolicy.shouldReconcileMeasurements(
+                isScrolling: false,
+                hasPendingRestoration: false,
+                hasInitialAnchor: false,
+                requiresSemanticBoundaryPublication: false,
+                isForced: true
+            )
+        )
+        #expect(
+            FeedScrollViewportPublicationPolicy.shouldPublishExternalViewport(
+                isScrolling: false,
+                hasPendingRestoration: false,
+                hasInitialAnchor: false,
+                requiresSemanticBoundaryPublication: false
+            )
+        )
+    }
+
+    @Test("restoration and initial-anchor reconciliation remain immediate during scrolling")
+    func correctnessCriticalReconciliationBypassesScrollingDeferral() {
+        #expect(
+            FeedScrollViewportPublicationPolicy.shouldReconcileMeasurements(
+                isScrolling: true,
+                hasPendingRestoration: true,
+                hasInitialAnchor: false,
+                requiresSemanticBoundaryPublication: false
+            )
+        )
+        #expect(
+            FeedScrollViewportPublicationPolicy.shouldPublishExternalViewport(
+                isScrolling: true,
+                hasPendingRestoration: true,
+                hasInitialAnchor: false,
+                requiresSemanticBoundaryPublication: false
+            )
+        )
+        #expect(
+            FeedScrollViewportPublicationPolicy.shouldReconcileMeasurements(
+                isScrolling: true,
+                hasPendingRestoration: false,
+                hasInitialAnchor: true,
+                requiresSemanticBoundaryPublication: false
+            )
+        )
+    }
+
+    @Test("top-boundary changes publish once during scrolling so prepend capture remains valid")
+    func semanticTopBoundaryBypassesScrollingDeferral() {
+        #expect(
+            FeedScrollViewportPublicationPolicy.shouldReconcileMeasurements(
+                isScrolling: true,
+                hasPendingRestoration: false,
+                hasInitialAnchor: false,
+                requiresSemanticBoundaryPublication: true
+            )
+        )
+        #expect(
+            FeedScrollViewportPublicationPolicy.shouldPublishExternalViewport(
+                isScrolling: true,
+                hasPendingRestoration: false,
+                hasInitialAnchor: false,
+                requiresSemanticBoundaryPublication: true
+            )
+        )
+    }
+
     @Test("SOC-13: command execution requires its bound restoration, layout, frame, and metric generations")
     func staleCommandsRecomputeWithoutReplacingNewerCommands() {
         let command = FeedScrollCommand<String>(sequence: 7, attempt: 1, phase: .position(203))
